@@ -15,4 +15,8 @@ uuid = { version = "1.8", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 rust_decimal = { version = "1.35", features = ["serde"] }
 email = { version = "0.1.0", path = "../server/email" }
+pdf_doc = { path = "../pdf_doc" }
+
+[dev-dependencies]
+pdf_doc = { path = "../pdf_doc", features = ["test-support"] }
 

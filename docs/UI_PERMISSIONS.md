@@ -104,7 +104,7 @@ Three things are **not** permissions but still gate UI:
   an **Audit Report** button that opens a PDF summary of the application. The top shows the
   flat, application number, and when it started and finished. Below, it goes stage by stage
   (and substep by substep): who submitted it and when, each filled field with its value,
-  who filled it and when, and every approval or return with the reviewer's email, comment
+  who filled it and when, and the final approval or denial with the reviewer's email, comment
   and time. All times are in IST.
 - No write actions: no approve/reject, no "upload as admin", no admin note submission.
   (Combined with `process.reviewer` below for the write side — this permission alone is

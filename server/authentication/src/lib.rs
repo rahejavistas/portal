@@ -452,6 +452,7 @@ struct AuthRow {
     password_hash: Option<String>,
     user_id: i32,
     failed_login_attempts: i32,
+    session_version: i32,
 }
 
 pub struct PermissionsManager {
@@ -473,8 +474,9 @@ impl PermissionsManager {
         password: &str,
     ) -> Result<AuthResult, sqlx::Error> {
         let row: Option<AuthRow> = sqlx::query_as(
-            "SELECT password_hash, user_id, failed_login_attempts FROM user_credentials \
-             WHERE user_id = (SELECT user_id FROM users WHERE email = $1)",
+            "SELECT c.password_hash, c.user_id, c.failed_login_attempts, u.session_version \
+             FROM user_credentials c JOIN users u ON u.user_id = c.user_id \
+             WHERE u.email = $1",
         )
         .bind(email)
         .fetch_optional(&self.pool)
@@ -484,6 +486,7 @@ impl PermissionsManager {
             password_hash: Some(password_hash),
             user_id,
             failed_login_attempts: failed_attempts,
+            session_version: verified_session_version,
         }) = row
         else {
             return Ok(AuthResult::InvalidCredentials);
@@ -512,7 +515,11 @@ impl PermissionsManager {
         }
 
         match self.get_user_by_id(user_id).await? {
-            Some(user) if !user.is_orphaned() => Ok(AuthResult::Success(user)),
+            Some(user)
+                if !user.is_orphaned() && user.session_version == verified_session_version =>
+            {
+                Ok(AuthResult::Success(user))
+            }
             _ => Ok(AuthResult::InvalidCredentials),
         }
     }
@@ -790,7 +797,9 @@ impl PermissionsManager {
 
         sqlx::query(
             "UPDATE user_credentials SET password_hash = $1, reset_token = NULL, \
-             reset_token_expires_at = NULL, failed_login_attempts = 0 WHERE user_id = $2",
+             reset_token_expires_at = NULL, failed_login_attempts = 0, \
+             mfa_pending_token = NULL, mfa_otp_code = NULL, mfa_otp_expires_at = NULL \
+             WHERE user_id = $2",
         )
         .bind(new_hash)
         .bind(cred_user_id)

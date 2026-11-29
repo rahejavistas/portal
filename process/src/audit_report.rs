@@ -44,7 +44,7 @@ pub struct AuditStep {
     pub name: String,
     pub submitted: Option<AuditStamp>,
     pub fields: Vec<AuditField>,
-    /// The latest review, unless the step was submitted again after it.
+    /// The latest review, unless the step or anything beneath it was submitted again after it.
     pub final_review: Option<AuditReview>,
     pub substeps: Vec<AuditStep>,
 }
@@ -76,6 +76,7 @@ pub struct AuditReportInput<'a> {
     pub audit_log: &'a [AuditLogEntry],
     pub field_history: &'a [ProcessFieldHistoryRow],
     pub reviews: &'a [ProcessReviewHistory],
+    pub is_completed: bool,
     pub document_titles: &'a HashMap<Uuid, String>,
     pub designation_labels: &'a HashMap<String, String>,
     pub owner_emails: &'a HashSet<String>,
@@ -93,10 +94,7 @@ pub fn build_audit_report(input: &AuditReportInput) -> AuditReport {
     let mut stages = Vec::new();
     if let Some(root) = info_map.get(&root_id) {
         let root_step = builder.build(root);
-        if !root_step.fields.is_empty()
-            || root_step.final_review.is_some()
-            || root_step.submitted.is_some()
-        {
+        if !root_step.fields.is_empty() || root_step.final_review.is_some() {
             stages.push(AuditStep {
                 substeps: Vec::new(),
                 ..root_step
@@ -110,13 +108,19 @@ pub fn build_audit_report(input: &AuditReportInput) -> AuditReport {
     }
 
     let finished_at = input
-        .audit_log
-        .iter()
-        .filter(|e| {
-            AuditEventType::from_db_str(&e.event_type) == Some(AuditEventType::ProcessClosed)
+        .is_completed
+        .then(|| {
+            input
+                .audit_log
+                .iter()
+                .filter(|e| {
+                    AuditEventType::from_db_str(&e.event_type)
+                        == Some(AuditEventType::ProcessClosed)
+                })
+                .map(|e| e.created_at)
+                .max()
         })
-        .map(|e| e.created_at)
-        .max()
+        .flatten()
         .map(format_ist);
 
     AuditReport {
@@ -149,12 +153,13 @@ impl StepBuilder<'_> {
             .filter(|r| r.template_step_id == info.step_id)
             .max_by_key(|r| r.created_at);
 
+        let subtree = self.subtree_ids(info);
         let last_submitted = self
             .input
             .audit_log
             .iter()
             .filter(|e| {
-                e.template_step_id == Some(info.step_id)
+                e.template_step_id.is_some_and(|id| subtree.contains(&id))
                     && AuditEventType::from_db_str(&e.event_type)
                         == Some(AuditEventType::StepCompleted)
             })
@@ -186,6 +191,20 @@ impl StepBuilder<'_> {
         }
     }
 
+    /// Submissions are logged against the step that was saved, so a stage's own
+    /// submissions are those of itself and every step beneath it.
+    fn subtree_ids(&self, info: &StepInfo) -> Vec<i32> {
+        let mut ids = vec![info.step_id];
+        for sub in info
+            .substep_ids
+            .iter()
+            .filter_map(|id| self.info_map.get(id))
+        {
+            ids.extend(self.subtree_ids(sub));
+        }
+        ids
+    }
+
     /// Latest saved value of the field; `None` if it was never filled.
     fn build_field(&self, field: &ProcessFieldTemplate) -> Option<AuditField> {
         let mut history: Vec<&ProcessFieldHistoryRow> = self
@@ -215,8 +234,8 @@ impl StepBuilder<'_> {
             (Some(text), _) if field.r#type == FieldType::Declaration => {
                 crate::fields::describe_declaration_value(text, field.requirements.as_ref())
             }
-            (Some("true"), _) => "Yes".to_string(),
-            (Some("false"), _) => "No".to_string(),
+            (Some("true"), _) if field.r#type == FieldType::Bool => "Yes".to_string(),
+            (Some("false"), _) if field.r#type == FieldType::Bool => "No".to_string(),
             (Some(text), _) => text.to_string(),
             (None, Some(doc_id)) => self
                 .input
@@ -414,6 +433,7 @@ mod tests {
             audit_log,
             field_history,
             reviews,
+            is_completed: true,
             document_titles: &titles,
             designation_labels: &labels,
             owner_emails: &owners,
@@ -485,6 +505,7 @@ mod tests {
             audit_log: &[],
             field_history: &rows,
             reviews: &[],
+            is_completed: true,
             document_titles: &titles,
             designation_labels: &labels,
             owner_emails: &HashSet::new(),
@@ -554,10 +575,93 @@ mod tests {
     }
 
     #[test]
+    fn a_stage_review_is_stale_once_any_substep_beneath_it_is_resubmitted() {
+        let substep_submitted = |when, id| audit(Some(3), AuditEventType::StepCompleted, when, id);
+        let denied = [review(2, false, at(4, 10, 0), Some("Fix the NOC type"))];
+
+        let report = build(&[substep_submitted(at(4, 9, 0), 1)], &[], &denied);
+        let stage = &report.stages[0];
+        assert!(stage.final_review.is_some());
+        assert_eq!(
+            stage.submitted.as_ref().unwrap().at,
+            "04 Nov 2026, 02:30 PM"
+        );
+
+        let report = build(
+            &[
+                substep_submitted(at(4, 9, 0), 1),
+                substep_submitted(at(4, 11, 0), 2),
+            ],
+            &[],
+            &denied,
+        );
+        let stage = &report.stages[0];
+        assert!(stage.final_review.is_none());
+        assert_eq!(
+            stage.submitted.as_ref().unwrap().at,
+            "04 Nov 2026, 04:30 PM"
+        );
+    }
+
+    #[test]
     fn finish_time_comes_from_the_process_closed_event() {
         let closed = audit(None, AuditEventType::ProcessClosed, at(8, 6, 0), 9);
         let report = build(&[closed], &[], &[]);
         assert_eq!(report.finished_at.as_deref(), Some("08 Nov 2026, 11:30 AM"));
+    }
+
+    #[test]
+    fn a_process_that_was_reopened_after_closing_has_no_finish_time() {
+        let closed = audit(None, AuditEventType::ProcessClosed, at(8, 6, 0), 9);
+        let template = template();
+        let (labels, titles) = (HashMap::new(), HashMap::new());
+        let report = build_audit_report(&AuditReportInput {
+            template: &template,
+            inward_reg_no: "INW-1",
+            flat_label: None,
+            started_at: at(4, 9, 0),
+            audit_log: &[closed],
+            field_history: &[],
+            reviews: &[],
+            is_completed: false,
+            document_titles: &titles,
+            designation_labels: &labels,
+            owner_emails: &HashSet::new(),
+            tenant_emails: &HashSet::new(),
+        });
+        assert_eq!(report.finished_at, None);
+    }
+
+    #[test]
+    fn only_bool_fields_turn_true_and_false_into_yes_and_no() {
+        let mut template = template();
+        let stages = template.substeps.as_mut().unwrap();
+        let text_field = stages[0].substeps.as_mut().unwrap()[0]
+            .fields
+            .as_mut()
+            .unwrap();
+        text_field[0].r#type = FieldType::Text;
+        let rows = [
+            history(4, Some("false"), at(4, 9, 10), "resident@vistas.com"),
+            history(6, Some("false"), at(4, 9, 20), "officer@vistas.com"),
+        ];
+        let (labels, titles) = (HashMap::new(), HashMap::new());
+        let report = build_audit_report(&AuditReportInput {
+            template: &template,
+            inward_reg_no: "INW-1",
+            flat_label: None,
+            started_at: at(4, 9, 0),
+            audit_log: &[],
+            field_history: &rows,
+            reviews: &[],
+            is_completed: false,
+            document_titles: &titles,
+            designation_labels: &labels,
+            owner_emails: &HashSet::new(),
+            tenant_emails: &HashSet::new(),
+        });
+        assert_eq!(report.stages[0].substeps[0].fields[0].value, "false");
+        assert_eq!(report.stages[1].fields[0].value, "No");
     }
 
     #[test]

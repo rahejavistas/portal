@@ -1151,6 +1151,10 @@ async fn load_audit_report(
         .await
         .internal_err()?;
 
+    let is_completed = process::db::is_process_completed(&mut conn, process_id, template.step_id)
+        .await
+        .internal_err()?;
+
     let document_ids: Vec<Uuid> = field_history.iter().filter_map(|h| h.document_id).collect();
     let document_titles: HashMap<Uuid, String> = sqlx::query_as::<_, (Uuid, String)>(
         "SELECT document_id, title FROM documents WHERE document_id = ANY($1)",
@@ -1165,13 +1169,31 @@ async fn load_audit_report(
         process::db::get_flat_role_emails(&mut conn, info.ownership_id, info.user_id)
             .await
             .internal_err()?;
-    let designation_labels: HashMap<String, String> =
-        sqlx::query_as::<_, (String, String)>("SELECT code, label FROM designations")
-            .fetch_all(&mut *conn)
-            .await
-            .internal_err()?
-            .into_iter()
-            .collect();
+    let mut designation_codes: Vec<String> = audit_log
+        .iter()
+        .filter_map(|e| e.acted_as_designation.clone())
+        .chain(
+            field_history
+                .iter()
+                .filter_map(|h| h.acted_as_designation.clone()),
+        )
+        .chain(
+            reviews
+                .iter()
+                .filter_map(|r| r.acted_as_designation.clone()),
+        )
+        .collect();
+    designation_codes.sort();
+    designation_codes.dedup();
+    let designation_labels: HashMap<String, String> = sqlx::query_as::<_, (String, String)>(
+        "SELECT code, label FROM designations WHERE code = ANY($1)",
+    )
+    .bind(&designation_codes)
+    .fetch_all(&mut *conn)
+    .await
+    .internal_err()?
+    .into_iter()
+    .collect();
 
     Ok(process::audit_report::build_audit_report(
         &process::audit_report::AuditReportInput {
@@ -1182,6 +1204,7 @@ async fn load_audit_report(
             audit_log: &audit_log,
             field_history: &field_history,
             reviews: &reviews,
+            is_completed,
             document_titles: &document_titles,
             designation_labels: &designation_labels,
             owner_emails: &owner_emails.into_iter().collect(),
@@ -1198,7 +1221,7 @@ pub async fn audit_log_pdf(
     Json(payload): Json<AuditReportRequest>,
 ) -> Result<axum::response::Response, ApiError> {
     let report = load_audit_report(&user, &state, payload.process_id).await?;
-    let bytes = accounting::pdf::render_process_audit_pdf(&report);
+    let bytes = process::audit_pdf::render_process_audit_pdf(&report);
     Ok(pdf_response(
         &format!("audit-report-{}.pdf", report.inward_reg_no),
         bytes,

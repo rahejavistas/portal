@@ -750,6 +750,23 @@ pub async fn get_flat_role_emails(
     Ok((owners, tenants))
 }
 
+/// Whether the process's root step is complete right now — a close that a later reopen
+/// undid is not "finished".
+pub async fn is_process_completed(
+    conn: &mut sqlx::PgConnection,
+    process_id: Uuid,
+    root_step_id: i32,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT COALESCE(BOOL_OR(is_completed), FALSE) FROM process_steps \
+         WHERE process_id = $1 AND template_step_id = $2",
+    )
+    .bind(process_id)
+    .bind(root_step_id)
+    .fetch_one(conn)
+    .await
+}
+
 /// Whether `user_id` is one of the current active owners of `ownership_id`'s flat.
 pub async fn is_active_owner_of_ownership(
     conn: &mut sqlx::PgConnection,
