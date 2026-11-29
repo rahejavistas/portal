@@ -7,7 +7,7 @@ name = "accounting"
 version = "0.1.0"
 dependencies = [
  "chrono",
- "printpdf",
+ "pdf_doc",
  "rust_decimal",
  "rust_decimal_macros",
  "serde",
@@ -3117,6 +3117,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pdf_doc"
+version = "0.1.0"
+dependencies = [
+ "printpdf",
+]
+
+[[package]]
 name = "pem"
 version = "3.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3324,6 +3331,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "email",
+ "pdf_doc",
  "rust_decimal",
  "serde",
  "serde_json",

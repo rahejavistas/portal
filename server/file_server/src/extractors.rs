@@ -17,6 +17,9 @@ pub struct Claims {
     pub wing: String,
     pub flat_number: String,
     pub designations: Vec<String>,
+    /// Tokens issued before `session_version` existed have none, which is version 0.
+    #[serde(default)]
+    pub sv: i32,
     pub exp: usize, // expiration timestamp
 }
 
@@ -38,6 +41,7 @@ pub fn generate_token(
         wing: user.wing.clone(),
         flat_number: user.flat_number.clone(),
         designations: user.designations.clone(),
+        sv: user.session_version,
         exp: expiration,
     };
 
@@ -63,40 +67,53 @@ where
 
         let app_state = AppState::from_ref(state);
 
-        let user_id = if let Some(claims) = parts.extensions.get::<Claims>() {
-            claims.sub.parse::<i32>().unwrap_or(0)
-        } else {
-            let auth_header = parts
-                .headers
-                .get("authorization")
-                .or_else(|| parts.headers.get("Authorization"))
-                .and_then(|h| h.to_str().ok())
-                .and_then(|s| s.strip_prefix("Bearer "));
+        let (user_id, token_session_version) =
+            if let Some(claims) = parts.extensions.get::<Claims>() {
+                (claims.sub.parse::<i32>().unwrap_or(0), claims.sv)
+            } else {
+                let auth_header = parts
+                    .headers
+                    .get("authorization")
+                    .or_else(|| parts.headers.get("Authorization"))
+                    .and_then(|h| h.to_str().ok())
+                    .and_then(|s| s.strip_prefix("Bearer "));
 
-            let token = match auth_header {
-                Some(t) => t,
-                None => return Err(StatusCode::UNAUTHORIZED),
+                let token = match auth_header {
+                    Some(t) => t,
+                    None => return Err(StatusCode::UNAUTHORIZED),
+                };
+
+                // Cryptographically decode and validate the JWT token using AppState secret
+                match decode::<Claims>(
+                    token,
+                    &DecodingKey::from_secret(app_state.jwt_secret.as_bytes()),
+                    &Validation::default(),
+                ) {
+                    Ok(data) => (data.claims.sub.parse::<i32>().unwrap_or(0), data.claims.sv),
+                    Err(_) => return Err(StatusCode::UNAUTHORIZED),
+                }
             };
-
-            // Cryptographically decode and validate the JWT token using AppState secret
-            let token_data = match decode::<Claims>(
-                token,
-                &DecodingKey::from_secret(app_state.jwt_secret.as_bytes()),
-                &Validation::default(),
-            ) {
-                Ok(data) => data,
-                Err(_) => return Err(StatusCode::UNAUTHORIZED),
-            };
-
-            token_data.claims.sub.parse::<i32>().unwrap_or(0)
-        };
 
         let user = match app_state.permissions_manager.get_user_by_id(user_id).await {
-            Ok(Some(u)) if !u.is_orphaned() => u,
+            Ok(Some(u)) if !u.is_orphaned() && u.session_version == token_session_version => u,
             _ => return Err(StatusCode::UNAUTHORIZED),
         };
 
         parts.extensions.insert(user.clone());
         Ok(SessionUser(user))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Claims;
+
+    #[test]
+    fn a_token_without_a_session_version_counts_as_version_zero() {
+        let claims: Claims = serde_json::from_str(
+            r#"{"sub":"1","email":"a@b.c","wing":"A","flat_number":"1","designations":[],"exp":1}"#,
+        )
+        .unwrap();
+        assert_eq!(claims.sv, 0);
     }
 }

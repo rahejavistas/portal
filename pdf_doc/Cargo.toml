@@ -1,0 +1,13 @@
+[package]
+name = "pdf_doc"
+version = "0.1.0"
+edition = "2021"
+
+[lints]
+workspace = true
+
+[features]
+test-support = []
+
+[dependencies]
+printpdf = "0.12"

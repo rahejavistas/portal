@@ -101,9 +101,11 @@ Three things are **not** permissions but still gate UI:
   reviewer comments visible.
 - For any template with TAT tracking on, the queue also shows a "Time Running" /
   "TAT Due" column pair (sortable), and the process detail view shows a TAT-due badge and
-  an **Audit Trail** button — a popup with the status timeline (every completion/
-  approval/return, who and when) and field-change history (every value a resident or
-  admin saved, who saved it), plus a "Export PDF" button for the same content.
+  an **Audit Report** button that opens a PDF summary of the application. The top shows the
+  flat, application number, and when it started and finished. Below, it goes stage by stage
+  (and substep by substep): who submitted it and when, each filled field with its value,
+  who filled it and when, and the final approval or denial with the reviewer's email, comment
+  and time. All times are in IST.
 - No write actions: no approve/reject, no "upload as admin", no admin note submission.
   (Combined with `process.reviewer` below for the write side — this permission alone is
   strictly read/oversight.)
@@ -212,7 +214,7 @@ Three things are **not** permissions but still gate UI:
 | `designations.manage` | Roles → Manage Designations | Designation CRUD, permission matrix, category access |
 | `documents.all.manage` | Documents → Explorer/Add Document | Full document lifecycle |
 | `documents.categories.manage` | Documents → Categories | Category CRUD |
-| `process.view` | Process Review (`/admin-process`) | Read-only process oversight, TAT columns, Audit Trail popup/PDF |
+| `process.view` | Process Review (`/admin-process`) | Read-only process oversight, TAT columns, Audit Report PDF |
 | `process.reviewer` | Process Review (`/admin-process`) | Approve/reject/upload/notes |
 | `process.templates.manage` | Process Templates | Builder: create/edit/version/activate/deactivate templates |
 | `accounting.view` | Accounting & Billing | Read-only: ledger, invoices, receipts, payments, reports |

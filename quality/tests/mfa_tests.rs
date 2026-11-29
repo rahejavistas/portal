@@ -443,3 +443,42 @@ async fn test_second_login_issues_a_fresh_challenge_invalidating_the_old_one() {
         .send_json(serde_json::json!({ "pending_token": first_pending, "code": first_code }));
     assert!(err.is_err(), "an abandoned earlier pending_token must not still be usable, even with its own correct code");
 }
+
+#[tokio::test]
+async fn test_login_started_before_a_password_reset_cannot_finish_after_it() {
+    let env = setup_api_test_env().await;
+    let url = env.server_url();
+    let admin_jwt = quick_setup_admin(&env);
+    quick_create_user(&env, &admin_jwt, "race@mfatest.test", "MF", "131");
+    let jwt = quick_onboard_user(&env, "race@mfatest.test", "password123");
+    ureq::post(&format!("{}/api/v1/profile/mfa/toggle", url))
+        .set("Authorization", &auth(&jwt))
+        .send_json(serde_json::json!({ "enabled": true }))
+        .unwrap();
+
+    let started = login(&url, "race@mfatest.test", "password123");
+    let pending_token = started["pending_token"].as_str().unwrap().to_string();
+    let code = fetch_otp_code(&env, "race@mfatest.test").await;
+
+    ureq::post(&format!("{}/api/v1/forgot-password", url))
+        .send_json(serde_json::json!({ "email": "race@mfatest.test" }))
+        .unwrap();
+    let reset_token: String = sqlx::query_scalar(
+        "SELECT reset_token FROM user_credentials \
+         WHERE user_id = (SELECT user_id FROM users WHERE email = $1)",
+    )
+    .bind("race@mfatest.test")
+    .fetch_one(&env.db_pool)
+    .await
+    .unwrap();
+    ureq::post(&format!("{}/api/v1/reset-password", url))
+        .send_json(serde_json::json!({ "token": reset_token, "password": "brand-new-pass1" }))
+        .unwrap();
+
+    let finish = ureq::post(&format!("{}/api/v1/mfa/verify", url))
+        .send_json(serde_json::json!({ "pending_token": pending_token, "code": code }));
+    assert!(
+        finish.is_err(),
+        "a login that began with the old password must not complete after a reset"
+    );
+}

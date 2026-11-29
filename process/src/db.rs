@@ -419,6 +419,7 @@ pub struct ProcessInfo {
     pub sla_due_date: Option<chrono::NaiveDate>,
     pub sla_paused_at: Option<chrono::DateTime<chrono::Utc>>,
     pub sla_paused_working_days: i32,
+    pub created_at: chrono::DateTime<chrono::Utc>,
 }
 
 pub async fn get_process_info(
@@ -427,7 +428,7 @@ pub async fn get_process_info(
 ) -> Result<Option<ProcessInfo>, sqlx::Error> {
     sqlx::query_as(
         "SELECT user_id, template_version_id, ownership_id, inward_reg_no, \
-                sla_due_date, sla_paused_at, sla_paused_working_days \
+                sla_due_date, sla_paused_at, sla_paused_working_days, created_at \
          FROM processes WHERE process_id = $1",
     )
     .bind(process_id)
@@ -718,6 +719,51 @@ pub async fn get_active_owners(
     )
     .bind(ownership_id)
     .fetch_all(conn)
+    .await
+}
+
+/// Emails of everyone who has been an owner, and everyone who has been a tenant, of
+/// `ownership_id`'s flat — past members included, so old actions keep their role.
+/// `process_owner_id` (the user who started the process) always counts as an owner.
+pub async fn get_flat_role_emails(
+    conn: &mut sqlx::PgConnection,
+    ownership_id: Option<i32>,
+    process_owner_id: i32,
+) -> Result<(Vec<String>, Vec<String>), sqlx::Error> {
+    let owners = sqlx::query_scalar(
+        "SELECT u.email FROM users u WHERE u.user_id = $2 \
+         UNION \
+         SELECT u.email FROM flat_ownership_users fou \
+         JOIN users u ON u.user_id = fou.user_id WHERE fou.ownership_id = $1",
+    )
+    .bind(ownership_id)
+    .bind(process_owner_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    let tenants = sqlx::query_scalar(
+        "SELECT u.email FROM tenant_ownerships t \
+         JOIN users u ON u.user_id = t.tenant_user_id WHERE t.ownership_id = $1",
+    )
+    .bind(ownership_id)
+    .fetch_all(conn)
+    .await?;
+    Ok((owners, tenants))
+}
+
+/// Whether the process's root step is complete right now — a close that a later reopen
+/// undid is not "finished".
+pub async fn is_process_completed(
+    conn: &mut sqlx::PgConnection,
+    process_id: Uuid,
+    root_step_id: i32,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT COALESCE(BOOL_OR(is_completed), FALSE) FROM process_steps \
+         WHERE process_id = $1 AND template_step_id = $2",
+    )
+    .bind(process_id)
+    .bind(root_step_id)
+    .fetch_one(conn)
     .await
 }
 

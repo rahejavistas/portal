@@ -275,7 +275,14 @@ pub(crate) const RESET_PASSWORD_HTML: &str = r#"
         const API_BASE = window.location.port === "4000" ? `http://${window.location.hostname}:3000` : "";
 
         const urlParams = new URLSearchParams(window.location.search);
-        const token = urlParams.get('token');
+        const urlToken = urlParams.get('token');
+        if (urlToken) {
+            try { sessionStorage.setItem('resetToken', urlToken); } catch (e) {}
+            window.history.replaceState(null, '', window.location.pathname);
+        }
+        let storedToken = null;
+        try { storedToken = sessionStorage.getItem('resetToken'); } catch (e) {}
+        const token = urlToken || storedToken;
 
         const form = document.getElementById('reset-form');
         const errorMsg = document.getElementById('error-msg');
@@ -340,6 +347,7 @@ pub(crate) const RESET_PASSWORD_HTML: &str = r#"
                 const data = await response.json();
 
                 if (response.ok && data.status === 'success') {
+                    try { sessionStorage.removeItem('resetToken'); } catch (e) {}
                     successBanner.style.display = 'block';
                     form.style.display = 'none';
                     setTimeout(() => {

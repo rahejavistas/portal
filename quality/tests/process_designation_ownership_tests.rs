@@ -1085,3 +1085,68 @@ async fn test_any_reviewer_approves_unfilled_open_resident_step() {
         assert_eq!(step_status(&url, &resident_jwt, process_id), "COMPLETED");
     }
 }
+
+fn audit_report_pdf(url: &str, jwt: &str, process_id: &str) -> Result<(String, Vec<u8>), u16> {
+    let resp = ureq::post(&format!("{}/api/v1/process/audit-log-pdf", url))
+        .set("Authorization", &auth(jwt))
+        .send_json(serde_json::json!({ "process_id": process_id }));
+    match resp {
+        Ok(r) => {
+            let content_type = r.content_type().to_string();
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut r.into_reader(), &mut bytes).unwrap();
+            Ok((content_type, bytes))
+        }
+        Err(ureq::Error::Status(code, _)) => Err(code),
+        Err(e) => panic!("transport error: {:?}", e),
+    }
+}
+
+#[tokio::test]
+async fn test_audit_report_pdf_for_reviewer_and_denied_to_resident_and_unknown_process() {
+    let env = setup_api_test_env().await;
+    let url = env.server_url();
+    let admin_jwt = quick_setup_admin(&env);
+    quick_create_designation(&env, &admin_jwt, "secretary", "Secretary");
+    let template_id =
+        create_and_activate_template(&url, &admin_jwt, &designation_owned_draft("secretary"));
+
+    quick_create_user(&env, &admin_jwt, "resident_pdf@dtest.test", "D", "131");
+    let resident_jwt = quick_onboard_user(&env, "resident_pdf@dtest.test", "password123");
+    let other_jwt = {
+        quick_create_user(&env, &admin_jwt, "resident_pdf2@dtest.test", "D", "132");
+        quick_onboard_user(&env, "resident_pdf2@dtest.test", "password123")
+    };
+    let state = start_process(&url, &resident_jwt, template_id);
+    let process_id = state["process_id"].as_str().unwrap();
+    let inward_reg_no = state["inward_reg_no"].as_str().unwrap();
+    let (step_id, _) = field_and_step_ids(&state);
+    review_status(&url, &admin_jwt, process_id, step_id, true).expect("admin approves the stage");
+
+    let (content_type, bytes) = audit_report_pdf(&url, &admin_jwt, process_id)
+        .expect("a reviewer can download the audit report");
+    assert_eq!(content_type, "application/pdf");
+    assert!(bytes.starts_with(b"%PDF"));
+    assert!(
+        bytes
+            .windows(inward_reg_no.len())
+            .any(|w| w == inward_reg_no.as_bytes()),
+        "the application number must be in the report header"
+    );
+
+    assert_eq!(
+        audit_report_pdf(&url, &resident_jwt, process_id).unwrap_err(),
+        403,
+        "the process owner has no reviewer or view permission"
+    );
+    assert_eq!(
+        audit_report_pdf(&url, &other_jwt, process_id).unwrap_err(),
+        403,
+        "another resident must not read someone else's report"
+    );
+    let unknown = uuid::Uuid::new_v4().to_string();
+    assert!(matches!(
+        audit_report_pdf(&url, &admin_jwt, &unknown).unwrap_err(),
+        400 | 404
+    ));
+}
