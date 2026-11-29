@@ -66,7 +66,7 @@ admin_per_min = 300
 |---|---|---|
 | `port` | yes | Ignored in Lambda (the Function URL owns the port); used for local/docker `axum::Server::bind`. |
 | `super_admin_email` | yes | The account auto-seeded (as `super_admin`) on every startup if it doesn't already exist. |
-| `jwt_secret` | yes | Signs session JWTs. Treat as a secret even though it can live in the TOML — prefer the `JWT_SECRET` env var in any real deployment. |
+| `jwt_secret` | yes (file or env var) | Signs session JWTs. Required from the `JWT_SECRET` env var in `prod`, where the TOML may omit it. Elsewhere it must be in the TOML or the env var. |
 | `jwt_expiry` / `forgot_password_expiry` | yes | Human-readable durations (`"1h"`, `"15m"`, etc — parsed by `humantime`). |
 | `postgres.*` | yes | See `base::config::PostgresConfig`. `database_url`, if set, is a full connection string that takes priority in the pool builder over the individual host/port/user fields — see `DATABASE_URL` below. |
 | `s3.*` | yes | See `base::config::S3Config`. |
