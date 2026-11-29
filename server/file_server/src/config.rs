@@ -51,6 +51,7 @@ pub struct AppConfig {
     pub super_admin_email: String,
     pub postgres: PostgresConfig,
     pub s3: S3Config,
+    #[serde(default)]
     pub jwt_secret: String,
     #[serde(with = "humantime_serde")]
     pub jwt_expiry: std::time::Duration,
@@ -78,11 +79,15 @@ impl AppConfig {
         // Override settings with environment variables if present
         match std::env::var("JWT_SECRET") {
             Ok(jwt_secret) => config.jwt_secret = jwt_secret,
-            Err(_) if env == "prod" => panic!(
-                "JWT_SECRET must be set via environment variable in production — \
-                 refusing to fall back to the placeholder secret committed in config_prod.toml"
-            ),
+            Err(_) if env == "prod" => {
+                panic!("JWT_SECRET must be set via environment variable in production")
+            }
             Err(_) => {}
+        }
+        if config.jwt_secret.is_empty() {
+            panic!(
+                "jwt_secret must be set in {file_name} or via the JWT_SECRET environment variable"
+            );
         }
         if let Ok(db_url) = std::env::var("DATABASE_URL") {
             config.postgres.database_url = Some(db_url);

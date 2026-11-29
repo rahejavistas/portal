@@ -49,7 +49,7 @@ process_file("process", "process.html", {
 })
 process_file("process", "admin-process.html", {
     "__PROCESS_MODE__": "true",
-    "<title>Vistas Portal - Processes</title>": "<title>Vistas Portal - Process Review</title>",
+    "<title>Vistas Portal - Applications</title>": "<title>Vistas Portal - Application Review</title>",
 })
 process_file("accounting", "admin-accounting.html")
 
