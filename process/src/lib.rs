@@ -1,4 +1,5 @@
 pub mod audit;
+pub mod audit_report;
 pub mod db;
 pub mod dues_import;
 pub mod fields;

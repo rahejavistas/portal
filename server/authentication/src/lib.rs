@@ -100,6 +100,10 @@ pub struct User {
     /// Never serialized — internal only, use `has_permission`.
     #[serde(skip)]
     pub permissions: Vec<String>,
+    /// Bumped on every password reset; a token is valid only while its `sv` claim equals this.
+    /// Only loaded by `get_user_by_id`; user listings leave it at 0.
+    #[serde(skip)]
+    pub session_version: i32,
     /// Frontend capability flags, so the UI never sees raw permission codes. Flattened
     /// into the JSON object, so the wire format is unaffected by this being a
     /// sub-struct (`user.can_manage_roles`, not `user.capabilities.can_manage_roles`).
@@ -212,6 +216,8 @@ struct RawUser {
     designations: Vec<String>,
     permissions: Vec<String>,
     can_manage_documents: bool,
+    #[sqlx(default)]
+    session_version: i32,
 }
 
 fn assemble_user(raw: RawUser) -> User {
@@ -227,6 +233,7 @@ fn assemble_user(raw: RawUser) -> User {
         flat_number: raw.flat_number,
         designations: raw.designations,
         permissions: raw.permissions,
+        session_version: raw.session_version,
         capabilities,
     }
 }
@@ -518,6 +525,7 @@ impl PermissionsManager {
                     COALESCE(uea.designations, ARRAY[]::TEXT[]) AS designations, \
                     COALESCE(uea.permissions, ARRAY[]::TEXT[]) AS permissions, \
                     COALESCE(uea.can_manage_documents, FALSE) AS can_manage_documents, \
+                    u.session_version, \
                     COALESCE(NULLIF(uea.wing, 'TBD'), tf.wing, 'TBD') AS wing, \
                     COALESCE(NULLIF(uea.flat_number, 'TBD'), tf.flat_number, 'TBD') AS flat_number \
              FROM users u \
@@ -584,6 +592,7 @@ impl PermissionsManager {
             designations: Vec::new(),
             permissions: Vec::new(),
             can_manage_documents: false,
+            session_version: 0,
         }))
     }
 
@@ -619,6 +628,7 @@ impl PermissionsManager {
             designations: vec!["staff".to_string()],
             permissions,
             can_manage_documents,
+            session_version: 0,
         }))
     }
 
@@ -656,6 +666,7 @@ impl PermissionsManager {
             designations: Vec::new(),
             permissions: Vec::new(),
             can_manage_documents: false,
+            session_version: 0,
         }))
     }
 
@@ -712,6 +723,7 @@ impl PermissionsManager {
             designations: vec![designation_code.to_string()],
             permissions,
             can_manage_documents,
+            session_version: 0,
         }))
     }
 
@@ -785,6 +797,12 @@ impl PermissionsManager {
         .execute(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;
+
+        sqlx::query("UPDATE users SET session_version = session_version + 1 WHERE user_id = $1")
+            .bind(cred_user_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
 
         tx.commit().await.map_err(|e| e.to_string())?;
         Ok(true)

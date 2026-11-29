@@ -243,15 +243,11 @@ where
     move |session_user: crate::extractors::SessionUser, req: Request<B>, next: Next<B>| {
         Box::pin(async move {
             if !required.iter().any(|p| session_user.0.has_permission(*p)) {
-                let codes: Vec<&str> = required.iter().map(|p| p.code()).collect();
                 return (
                     StatusCode::FORBIDDEN,
                     Json(serde_json::json!({
                         "status": "error",
-                        "message": format!(
-                            "Access denied: one of {:?} permission(s) required.",
-                            codes
-                        )
+                        "message": "Access denied: you do not have permission to do this."
                     })),
                 )
                     .into_response();

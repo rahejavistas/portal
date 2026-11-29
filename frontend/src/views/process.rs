@@ -1301,7 +1301,7 @@ const PROCESS_HTML_TEMPLATE: &str = r#"
                     <h2 id="details-process-title" class="truncate" style="margin-bottom: 8px; font-size: 1.625rem; line-height: 1.2;">Application Details</h2>
                     <div id="details-process-meta" style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center;">
                         </div>
-                    <button type="button" id="details-audit-trail-btn" style="display:none; margin-top:12px; height:36px; padding:0 14px; background:transparent; border:1px solid var(--border); color:var(--foreground); border-radius:6px; cursor:pointer; font-size:13px; font-weight:600;" onclick="openAuditTrailModal()">View Audit Trail</button>
+                    <button type="button" id="details-audit-trail-btn" style="display:none; margin-top:12px; height:36px; padding:0 14px; background:transparent; border:1px solid var(--border); color:var(--foreground); border-radius:6px; cursor:pointer; font-size:13px; font-weight:600;" onclick="openAuditReportPdf()">View Audit Trail</button>
                 </div>
 
                 <div class="process-workspace">
@@ -1342,26 +1342,6 @@ const PROCESS_HTML_TEMPLATE: &str = r#"
                     <button type="submit" class="btn" id="start-process-submit-btn">Start</button>
                 </div>
             </form>
-        </div>
-    </div>
-
-    <div class="modal-overlay" id="audit-trail-modal" onclick="if (event.target === this) closeAuditTrailModal()">
-        <div class="modal-content" style="max-width: 640px; max-height: 82vh; display: flex; flex-direction: column;">
-            <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px;">
-                <h3 style="margin: 0; font-size: 1.375rem; font-weight: 800;">Audit Trail</h3>
-                <div style="display: flex; flex-wrap: wrap; gap: 12px;">
-                    <button type="button" class="btn" id="audit-pdf-export-btn" onclick="downloadAuditTrailPdf()">Export PDF</button>
-                    <button type="button" class="btn btn-secondary" onclick="closeAuditTrailModal()">Close</button>
-                </div>
-            </div>
-
-            <div style="overflow-y: auto; min-height: 0;">
-                <div style="font-size: 0.75rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted-foreground); margin-bottom: 8px;">Status Timeline</div>
-                <div id="audit-modal-events" style="display:flex; flex-direction:column; gap:10px; font-size:0.8125rem; margin-bottom:24px;"></div>
-
-                <div style="font-size: 0.75rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted-foreground); margin-bottom: 8px;">Field Changes</div>
-                <div id="audit-modal-fields" style="display:flex; flex-direction:column; gap:10px; font-size:0.8125rem;"></div>
-            </div>
         </div>
     </div>
 
@@ -2363,106 +2343,14 @@ const PROCESS_HTML_TEMPLATE: &str = r#"
             }
         }
 
-        const AUDIT_EVENT_LABELS = {
-            STEP_COMPLETED: 'Submitted',
-            STEP_APPROVED: 'Approved',
-            STEP_RETURNED: 'Returned',
-            STEP_FLAGGED: 'Flagged for attention',
-        };
-
-        function collectFieldsById(steps, map) {
-            map = map || {};
-            (steps || []).forEach(s => {
-                (s.fields || []).forEach(f => { map[f.template_field_id] = f; });
-                collectFieldsById(s.substeps, map);
-            });
-            return map;
-        }
-
-        function describeDeclarationValue(textValue, declarationText) {
-            let parsed;
-            try {
-                parsed = JSON.parse(textValue);
-            } catch (e) {
-                return textValue;
-            }
-            if (!parsed.agreed) return 'Not agreed';
-            const blanks = parsed.blanks || {};
-            const ordered = declarationBlankTokens(declarationText);
-            const extra = Object.keys(blanks).filter(k => !ordered.includes(k)).sort();
-            const filled = ordered.concat(extra)
-                .filter(token => (blanks[token] || '').trim() !== '')
-                .map(token => `${token.charAt(0)}${token.slice(1).toLowerCase()}: ${blanks[token].trim()}`);
-            return filled.length === 0 ? 'Agreed' : `Agreed - ${filled.join(', ')}`;
-        }
-
-        function collectFieldHistory(steps, list) {
-            list = list || [];
-            (steps || []).forEach(s => {
-                (s.fields || []).forEach(f => {
-                    (f.history || []).forEach(h => list.push(Object.assign({ template_field_id: f.template_field_id }, h)));
-                });
-                collectFieldHistory(s.substeps, list);
-            });
-            return list;
-        }
-
-        function openAuditTrailModal() {
+        async function openAuditReportPdf() {
             const p = currentProcessDetails;
             if (!p) return;
-            const eventsEl = document.getElementById('audit-modal-events');
-            const fieldsEl = document.getElementById('audit-modal-fields');
-
-            const events = p.audit_log || [];
-            eventsEl.innerHTML = events.length === 0
-                ? '<span style="color:var(--muted-foreground);">No status events yet.</span>'
-                : events.map(e => `
-                    <div style="border-bottom:1px solid var(--border); padding-bottom:8px;">
-                        <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:baseline;">
-                            <span style="font-weight:700;">${escapeHtml(AUDIT_EVENT_LABELS[e.event_type] || e.event_type)}</span>
-                            <span style="color:var(--muted-foreground); font-size:0.75rem;">${formatDate(e.created_at)}</span>
-                        </div>
-                        <div style="color:var(--muted-foreground); font-size:0.75rem;">${e.actor_email ? escapeHtml(e.actor_email) : 'System'}</div>
-                        ${e.detail ? `<div style="margin-top:2px;">&ldquo;${escapeHtml(e.detail)}&rdquo;</div>` : ''}
-                    </div>
-                `).join('');
-
-            const fieldsById = collectFieldsById(p.steps);
-            const fieldHistory = collectFieldHistory(p.steps).sort((a, b) => new Date(b.updated_at) - new Date(a.updated_at));
-            fieldsEl.innerHTML = fieldHistory.length === 0
-                ? '<span style="color:var(--muted-foreground);">No field changes yet.</span>'
-                : fieldHistory.map(h => {
-                    const field = fieldsById[h.template_field_id] || {};
-                    const value = h.document_id
-                        ? (h.document_title ? `Document: ${h.document_title}` : 'Document uploaded')
-                        : (field.type === 'declaration' && h.text_value)
-                        ? describeDeclarationValue(h.text_value, (field.requirements && field.requirements.declaration_text) || '')
-                        : (h.text_value === 'true' ? 'Yes' : h.text_value === 'false' ? 'No' : (h.text_value || '(cleared)'));
-                    return `
-                        <div style="border-bottom:1px solid var(--border); padding-bottom:8px;">
-                            <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:baseline;">
-                                <span style="font-weight:700;">${escapeHtml(field.name || 'Field')}</span>
-                                <span style="color:var(--muted-foreground); font-size:0.75rem;">${formatDate(h.updated_at)}</span>
-                            </div>
-                            <div style="color:var(--muted-foreground); font-size:0.75rem;">${h.actor_email ? escapeHtml(h.actor_email) : 'System'}</div>
-                            <div style="margin-top:2px;">${escapeHtml(value)}</div>
-                        </div>
-                    `;
-                }).join('');
-
-            document.getElementById('audit-trail-modal').style.display = 'flex';
-        }
-
-        function closeAuditTrailModal() {
-            document.getElementById('audit-trail-modal').style.display = 'none';
-        }
-
-        async function downloadAuditTrailPdf() {
-            const p = currentProcessDetails;
-            if (!p) return;
-            const btn = document.getElementById('audit-pdf-export-btn');
+            const btn = document.getElementById('details-audit-trail-btn');
+            const originalLabel = btn.textContent;
             btn.disabled = true;
             btn.textContent = 'Generating...';
+            const reportTab = window.open('', '_blank');
             try {
                 const resp = await fetch(`${API_BASE}/api/v1/process/audit-log-pdf`, {
                     method: 'POST',
@@ -2470,26 +2358,22 @@ const PROCESS_HTML_TEMPLATE: &str = r#"
                     body: JSON.stringify({ process_id: p.process_id })
                 });
                 if (!resp.ok) {
+                    if (reportTab) reportTab.close();
                     showAlert(await readErrorMessage(resp));
                     return;
                 }
-                const blob = await resp.blob();
-                const url = window.URL.createObjectURL(blob);
-                const a = document.createElement('a');
-                a.href = url;
-                const now = new Date();
-                const pad = n => String(n).padStart(2, '0');
-                const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}_${pad(now.getHours())}-${pad(now.getMinutes())}`;
-                a.download = `audit-trail-${p.inward_reg_no || p.process_id}-${stamp}.pdf`;
-                document.body.appendChild(a);
-                a.click();
-                a.remove();
-                window.URL.revokeObjectURL(url);
+                const url = window.URL.createObjectURL(await resp.blob());
+                if (reportTab) {
+                    reportTab.location.href = url;
+                } else {
+                    window.location.href = url;
+                }
             } catch (err) {
-                showAlert('Network error while generating PDF.');
+                if (reportTab) reportTab.close();
+                showAlert('Network error while generating the report.');
             } finally {
                 btn.disabled = false;
-                btn.textContent = 'Export PDF';
+                btn.textContent = originalLabel;
             }
         }
 
