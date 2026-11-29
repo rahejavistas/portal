@@ -1105,25 +1105,18 @@ pub async fn get_process_state(
 }
 
 #[derive(Deserialize)]
-pub struct AuditLogPdfRequest {
+pub struct AuditReportRequest {
     pub process_id: Uuid,
 }
 
-fn audit_event_label(event_type: &str) -> String {
-    process::audit::AuditEventType::from_db_str(event_type)
-        .map(|e| e.label().to_string())
-        .unwrap_or_else(|| event_type.to_string())
-}
-
-/// POST /api/v1/process/audit-log-pdf
 /// Same visibility as `admin_comments`/`audit_log` on `/process/state` — reviewer or
 /// view permission, any process (admin oversight, not scoped to a specific flat).
-pub async fn audit_log_pdf(
-    SessionUser(user): SessionUser,
-    State(state): State<AppState>,
-    Json(payload): Json<AuditLogPdfRequest>,
-) -> Result<axum::response::Response, ApiError> {
-    if !super::can_view_all_processes(&user) {
+async fn load_audit_report(
+    user: &authentication::User,
+    state: &AppState,
+    process_id: Uuid,
+) -> Result<process::audit_report::AuditReport, ApiError> {
+    if !super::can_view_all_processes(user) {
         return Err((
             StatusCode::FORBIDDEN,
             Json("Not authorized to view the audit trail".to_string()),
@@ -1133,8 +1126,8 @@ pub async fn audit_log_pdf(
     let mut conn = state.pg_pool.acquire().await.internal_err()?;
     let (info, template) = load_authorized_process(
         &mut conn,
-        &user,
-        payload.process_id,
+        user,
+        process_id,
         true,
         &std::collections::HashSet::new(),
     )
@@ -1148,99 +1141,66 @@ pub async fn audit_log_pdf(
     } else {
         None
     };
-
-    let audit_log = process::audit::get_audit_log(&mut conn, payload.process_id)
+    let audit_log = process::audit::get_audit_log(&mut conn, process_id)
+        .await
+        .internal_err()?;
+    let field_history = process::db::get_field_history(&mut conn, process_id)
+        .await
+        .internal_err()?;
+    let reviews = process::db::get_process_reviews(&mut conn, process_id)
         .await
         .internal_err()?;
 
-    let field_history = process::db::get_field_history(&mut conn, payload.process_id)
-        .await
-        .internal_err()?;
-
-    let mut designation_codes: Vec<String> = audit_log
-        .iter()
-        .filter_map(|e| e.acted_as_designation.clone())
-        .chain(
-            field_history
-                .iter()
-                .filter_map(|h| h.acted_as_designation.clone()),
-        )
-        .collect();
-    designation_codes.sort();
-    designation_codes.dedup();
-    let designation_label_map: HashMap<String, String> = if designation_codes.is_empty() {
-        HashMap::new()
-    } else {
-        sqlx::query_as::<_, (String, String)>(
-            "SELECT code, label FROM designations WHERE code = ANY($1)",
-        )
-        .bind(&designation_codes)
-        .fetch_all(&mut *conn)
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .collect()
-    };
-    let designation_label = |code: Option<String>| {
-        code.and_then(|c| designation_label_map.get(&c).cloned().or(Some(c)))
-    };
-
-    let entries: Vec<accounting::pdf::AuditPdfEntry> = audit_log
-        .into_iter()
-        .map(|e| accounting::pdf::AuditPdfEntry {
-            created_at: e.created_at,
-            event_label: audit_event_label(&e.event_type),
-            actor_email: e.actor_email,
-            detail: e.detail,
-            acted_as_designation: designation_label(e.acted_as_designation),
-        })
-        .collect();
-
-    let template_fields: HashMap<i32, process::ProcessFieldTemplate> =
-        process::state_machine::build_step_info_map(&template)
-            .values()
-            .flat_map(|info| info.fields.iter())
-            .map(|f| (f.field_id, f.clone()))
+    let document_ids: Vec<Uuid> = field_history.iter().filter_map(|h| h.document_id).collect();
+    let document_titles: HashMap<Uuid, String> = sqlx::query_as::<_, (Uuid, String)>(
+        "SELECT document_id, title FROM documents WHERE document_id = ANY($1)",
+    )
+    .bind(&document_ids)
+    .fetch_all(&mut *conn)
+    .await
+    .internal_err()?
+    .into_iter()
+    .collect();
+    let (owner_emails, tenant_emails) =
+        process::db::get_flat_role_emails(&mut conn, info.ownership_id, info.user_id)
+            .await
+            .internal_err()?;
+    let designation_labels: HashMap<String, String> =
+        sqlx::query_as::<_, (String, String)>("SELECT code, label FROM designations")
+            .fetch_all(&mut *conn)
+            .await
+            .internal_err()?
+            .into_iter()
             .collect();
 
-    let field_changes: Vec<accounting::pdf::FieldChangePdfEntry> = field_history
-        .into_iter()
-        .map(|h| {
-            let field = template_fields.get(&h.template_field_id);
-            let is_declaration = field.is_some_and(|f| f.r#type == process::FieldType::Declaration);
-            let value = match h.text_value.as_deref() {
-                Some(text) if is_declaration => process::fields::describe_declaration_value(
-                    text,
-                    field.and_then(|f| f.requirements.as_ref()),
-                ),
-                Some("true") => "Yes".to_string(),
-                Some("false") => "No".to_string(),
-                Some(other) => other.to_string(),
-                None if h.document_id.is_some() => "Document uploaded".to_string(),
-                None => "(cleared)".to_string(),
-            };
-            accounting::pdf::FieldChangePdfEntry {
-                created_at: h.updated_at,
-                field_name: field
-                    .map(|f| f.name.clone())
-                    .unwrap_or_else(|| format!("Field {}", h.template_field_id)),
-                value,
-                actor_email: h.actor_email,
-                acted_as_designation: designation_label(h.acted_as_designation),
-            }
-        })
-        .collect();
+    Ok(process::audit_report::build_audit_report(
+        &process::audit_report::AuditReportInput {
+            template: &template,
+            inward_reg_no: &info.inward_reg_no,
+            flat_label: flat_label.as_deref(),
+            started_at: info.created_at,
+            audit_log: &audit_log,
+            field_history: &field_history,
+            reviews: &reviews,
+            document_titles: &document_titles,
+            designation_labels: &designation_labels,
+            owner_emails: &owner_emails.into_iter().collect(),
+            tenant_emails: &tenant_emails.into_iter().collect(),
+        },
+    ))
+}
 
-    let bytes = accounting::pdf::render_process_audit_pdf(
-        &template.name,
-        flat_label.as_deref(),
-        &info.inward_reg_no,
-        &entries,
-        &field_changes,
-    );
-
+/// POST /api/v1/process/audit-log-pdf
+/// Stage-by-stage audit report as a PDF.
+pub async fn audit_log_pdf(
+    SessionUser(user): SessionUser,
+    State(state): State<AppState>,
+    Json(payload): Json<AuditReportRequest>,
+) -> Result<axum::response::Response, ApiError> {
+    let report = load_audit_report(&user, &state, payload.process_id).await?;
+    let bytes = accounting::pdf::render_process_audit_pdf(&report);
     Ok(pdf_response(
-        &format!("audit-trail-{}.pdf", info.inward_reg_no),
+        &format!("audit-report-{}.pdf", report.inward_reg_no),
         bytes,
     ))
 }

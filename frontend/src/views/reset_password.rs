@@ -276,6 +276,9 @@ pub(crate) const RESET_PASSWORD_HTML: &str = r#"
 
         const urlParams = new URLSearchParams(window.location.search);
         const token = urlParams.get('token');
+        if (token) {
+            window.history.replaceState(null, '', window.location.pathname);
+        }
 
         const form = document.getElementById('reset-form');
         const errorMsg = document.getElementById('error-msg');

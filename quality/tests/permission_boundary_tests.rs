@@ -828,3 +828,27 @@ async fn test_documents_all_manage_bypasses_per_category_checks() {
         "documents.all.manage should bypass per-category checks even for non-super_admin"
     );
 }
+
+#[tokio::test]
+async fn test_403_body_never_names_the_required_permission() {
+    let env = setup_api_test_env().await;
+    let url = env.server_url();
+    let admin_jwt = quick_setup_admin(&env);
+    quick_create_user(&env, &admin_jwt, "plain@boundary.test", "A", "401");
+    let resident_jwt = quick_onboard_user(&env, "plain@boundary.test", "password123");
+
+    let err = ureq::post(&format!("{}/api/v1/admin/process-templates/save", url))
+        .set("Authorization", &auth(&resident_jwt))
+        .send_json(serde_json::json!({}))
+        .unwrap_err();
+    let ureq::Error::Status(status, resp) = err else {
+        panic!("expected an HTTP error status");
+    };
+    assert_eq!(status, 403);
+    let body = resp.into_string().unwrap();
+    assert!(body.contains("do not have permission"), "{body}");
+    assert!(
+        !body.contains("templates.manage") && !body.contains("permission(s)"),
+        "the 403 body must not reveal permission codes: {body}"
+    );
+}

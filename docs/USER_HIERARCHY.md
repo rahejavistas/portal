@@ -130,7 +130,7 @@ Opening a single document by its ID (for example to attach it to a process stage
 | `process_fields` | Append-only field submission log per step (documents or text values); latest value per field wins. `updated_by` records which user saved that value, for the audit trail. |
 | `process_step_reviews` | Reviewer decision history per step (`reviewer_user_id`, `is_approved`, notes, flagged step IDs). |
 | `process_reviewer_comments` | Standalone reviewer notes on a step, never shown to the resident. |
-| `process_audit_log` | Append-only status/verification/return trail, one row per event (`STEP_COMPLETED`, `STEP_APPROVED`, `STEP_RETURNED`, `STEP_FLAGGED`, `PROCESS_CLOSED`), surfaced in the admin process detail's "Audit Trail" popup and its PDF export — a different, step-level mechanism from `process_fields`' field-level history above. |
+| `process_audit_log` | Append-only status/verification/return trail, one row per event (`STEP_COMPLETED`, `STEP_APPROVED`, `STEP_RETURNED`, `STEP_FLAGGED`, `PROCESS_CLOSED`), feeds the submission and completion times in the admin process detail's "Audit Report" PDF — a different, step-level mechanism from `process_fields`' field-level history above. |
 | `public_holidays` | Shared calendar excluded from every template's TAT working-day math, alongside weekends. Admin-managed via Society Profile → Public Holidays. |
 
 ## Frontend

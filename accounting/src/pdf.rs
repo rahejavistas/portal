@@ -20,6 +20,8 @@ struct SimpleDoc {
     pages: Vec<PdfPage>,
     ops: Vec<Op>,
     y: f32,
+    /// Where `y` starts on every page.
+    top_y: f32,
     /// Where the PDF text cursor actually is right now, in Mm from the page origin.
     /// `Op::SetTextCursor` compiles to the PDF `Td` operator, which moves the cursor by
     /// an OFFSET from its current position, not to an absolute point — every call here
@@ -37,6 +39,7 @@ impl SimpleDoc {
             pages: Vec::new(),
             ops: Vec::new(),
             y: PAGE_HEIGHT_MM - MARGIN_MM,
+            top_y: PAGE_HEIGHT_MM - MARGIN_MM,
             cursor_mm: (0.0, 0.0),
         };
         s.ops.push(Op::StartTextSection);
@@ -52,7 +55,7 @@ impl SimpleDoc {
                 std::mem::take(&mut self.ops),
             );
             self.pages.push(page);
-            self.y = PAGE_HEIGHT_MM - MARGIN_MM;
+            self.y = self.top_y;
             self.cursor_mm = (0.0, 0.0);
             self.ops.push(Op::StartTextSection);
         }
@@ -131,7 +134,11 @@ impl SimpleDoc {
         let avg_char_width_mm = size * 0.5 * 0.352778;
         let usable_width_mm = PAGE_WIDTH_MM - 2.0 * MARGIN_MM;
         let max_chars = ((usable_width_mm / avg_char_width_mm).floor() as usize).max(20);
+        Self::wrap_words(text, max_chars)
+    }
 
+    /// Greedy word wrap at `max_chars`; a single word longer than that gets its own row.
+    fn wrap_words(text: &str, max_chars: usize) -> Vec<String> {
         let mut rows = Vec::new();
         let mut current = String::new();
         for word in text.split(' ') {
@@ -226,6 +233,44 @@ impl SimpleDoc {
             },
         });
         self.y -= 4.0;
+    }
+
+    /// Light dashed separator from `from_x` to the right margin, centred in a small gap
+    /// below the previous row.
+    fn dashed_rule(&mut self, from_x: f32) {
+        self.ensure_space(6.0);
+        self.y -= 1.2;
+        let line_y = self.y + 3.1;
+        self.ops.push(Op::SetOutlineThickness { pt: Pt(0.3) });
+        self.ops.push(Op::SetOutlineColor {
+            col: Color::Rgb(Rgb {
+                r: 0.7,
+                g: 0.7,
+                b: 0.7,
+                icc_profile: None,
+            }),
+        });
+        self.ops.push(Op::SetLineDashPattern {
+            dash: LineDashPattern::new(0.0, &[1.5, 1.2]),
+        });
+        self.ops.push(Op::DrawLine {
+            line: Line {
+                points: vec![
+                    LinePoint {
+                        p: Point::new(Mm(from_x), Mm(line_y)),
+                        bezier: false,
+                    },
+                    LinePoint {
+                        p: Point::new(Mm(PAGE_WIDTH_MM - MARGIN_MM), Mm(line_y)),
+                        bezier: false,
+                    },
+                ],
+                is_closed: false,
+            },
+        });
+        self.ops.push(Op::SetLineDashPattern {
+            dash: LineDashPattern::solid(),
+        });
     }
 
     fn finish(mut self) -> Vec<u8> {
@@ -734,144 +779,168 @@ pub fn render_noc_pdf(
     doc.finish()
 }
 
-pub struct AuditPdfEntry {
-    pub created_at: chrono::DateTime<chrono::Utc>,
-    pub event_label: String,
-    pub actor_email: Option<String>,
-    pub detail: Option<String>,
-    pub acted_as_designation: Option<String>,
+const AUDIT_X_STAGE: f32 = MARGIN_MM;
+const AUDIT_X_SUBSTEP: f32 = 26.0;
+const AUDIT_X_FIELD: f32 = 32.0;
+const AUDIT_VERDICT_WIDTH_MM: f32 = 17.0;
+const AUDIT_SUBHEADING_SIZE: f32 = 8.5;
+const AUDIT_LINE_CHARS: usize = 105;
+const AUDIT_HEADER_RIGHT_X: f32 = 110.0;
+const AUDIT_TOP_MARGIN_MM: f32 = 10.0;
+const AUDIT_ROW_SIZE: f32 = 7.5;
+const AUDIT_ROW_STEP_MM: f32 = 3.8;
+
+/// Wraps `text` inside the page width, one row per `AUDIT_ROW_STEP_MM`.
+fn audit_line(doc: &mut SimpleDoc, x: f32, text: &str, max_chars: usize) {
+    for row in SimpleDoc::wrap_words(text, max_chars) {
+        doc.ensure_space(AUDIT_ROW_SIZE);
+        doc.text_at(x, &row, AUDIT_ROW_SIZE, false);
+        doc.y -= AUDIT_ROW_STEP_MM;
+    }
 }
 
-pub struct FieldChangePdfEntry {
-    pub created_at: chrono::DateTime<chrono::Utc>,
-    pub field_name: String,
-    pub value: String,
-    pub actor_email: Option<String>,
-    pub acted_as_designation: Option<String>,
+fn audit_by_on(by: &str, at: &str) -> String {
+    format!("by {by} on {at}")
 }
 
-/// Fits within `AUDIT_COL_ACTOR`'s remaining page width at the table's font size.
-const AUDIT_COL_ACTOR_MAX_CHARS: usize = 40;
+/// Prints, in order, the submission line, the final review and the filled fields, with
+/// one dashed line between whichever of those exist. Returns whether anything was printed.
+fn audit_step_body(doc: &mut SimpleDoc, step: &process::audit_report::AuditStep, x: f32) -> bool {
+    let mut printed = false;
 
-fn actor_display(actor_email: Option<&str>, acted_as_designation: Option<&str>) -> String {
-    let actor = actor_email.unwrap_or("System");
-    let display = match acted_as_designation {
-        Some(d) => format!("{} (as {})", actor, d),
-        None => actor.to_string(),
-    };
-    truncate(&display, AUDIT_COL_ACTOR_MAX_CHARS)
+    if let Some(submitted) = step.submitted.as_ref().filter(|_| step.fields.is_empty()) {
+        audit_line(
+            doc,
+            x,
+            &format!("Submitted {}", audit_by_on(&submitted.by, &submitted.at)),
+            AUDIT_LINE_CHARS,
+        );
+        printed = true;
+    }
+
+    if let Some(review) = &step.final_review {
+        if printed {
+            doc.dashed_rule(x);
+        }
+        let verdict = if review.approved {
+            "Approved"
+        } else {
+            "Denied"
+        };
+        let detail = match &review.comment {
+            Some(comment) => format!("\"{comment}\" {}", audit_by_on(&review.by, &review.at)),
+            None => audit_by_on(&review.by, &review.at),
+        };
+        let rows = SimpleDoc::wrap_words(
+            &detail,
+            AUDIT_LINE_CHARS - (AUDIT_VERDICT_WIDTH_MM / 1.3) as usize,
+        );
+        for (i, row) in rows.iter().enumerate() {
+            doc.ensure_space(AUDIT_SUBHEADING_SIZE);
+            if i == 0 {
+                doc.text_at(x, verdict, AUDIT_SUBHEADING_SIZE, true);
+            }
+            doc.text_at(x + AUDIT_VERDICT_WIDTH_MM, row, AUDIT_ROW_SIZE, false);
+            doc.y -= AUDIT_ROW_STEP_MM + 0.4;
+        }
+        printed = true;
+    }
+
+    if !step.fields.is_empty() {
+        if printed {
+            doc.dashed_rule(x);
+        }
+        for field in &step.fields {
+            let edited = match field.revisions {
+                1 => String::new(),
+                2 => " (edited once)".to_string(),
+                n => format!(" (edited {} times)", n - 1),
+            };
+            audit_line(
+                doc,
+                x,
+                &format!(
+                    "{}: {} - {}{}",
+                    field.name,
+                    field.value,
+                    audit_by_on(&field.filled.by, &field.filled.at),
+                    edited
+                ),
+                AUDIT_LINE_CHARS,
+            );
+        }
+        printed = true;
+    }
+    printed
 }
 
-const AUDIT_COL_EVENT: f32 = 68.0;
-const AUDIT_COL_ACTOR: f32 = 108.0;
+fn audit_step_header(doc: &mut SimpleDoc, x: f32, title: &str, size: f32) {
+    doc.ensure_space(16.0);
+    doc.text_at(x, &truncate(title, 70), size, true);
+    doc.y -= size * 0.4 + 1.6;
+}
 
-pub fn render_process_audit_pdf(
-    process_name: &str,
-    flat_label: Option<&str>,
-    inward_reg_no: &str,
-    entries: &[AuditPdfEntry],
-    field_changes: &[FieldChangePdfEntry],
-) -> Vec<u8> {
-    let mut doc = SimpleDoc::new(&format!("Audit Trail - {}", process_name));
-    doc.centered_line("AUDIT TRAIL", 16.0, true);
-    doc.space(2.0);
-    doc.centered_line(process_name, 12.0, false);
-    doc.double_rule();
+pub fn render_process_audit_pdf(report: &process::audit_report::AuditReport) -> Vec<u8> {
+    let mut doc = SimpleDoc::new(&format!("Audit Report - {}", report.inward_reg_no));
+    doc.top_y = PAGE_HEIGHT_MM - AUDIT_TOP_MARGIN_MM;
+    doc.y = doc.top_y;
+    doc.centered_line("APPLICATION AUDIT REPORT", 13.0, true);
+    doc.y += 2.0;
+    doc.centered_line(&report.process_name, 9.5, false);
+    doc.y += 1.5;
+    doc.rule();
+    doc.y -= 2.5;
 
+    let flat = report.flat_label.as_deref().unwrap_or("-");
+    let finished = report.finished_at.as_deref().unwrap_or("In progress");
     doc.two_col_line(
-        &format!("Process: {}", inward_reg_no),
-        &format!(
-            "Generated: {}",
-            chrono::Utc::now().format("%d %b %Y, %I:%M %p")
-        ),
-        9.0,
-        COL_HEADER_RIGHT,
+        &format!("Application No: {}", report.inward_reg_no),
+        &format!("Flat: {}", flat),
+        8.5,
+        AUDIT_HEADER_RIGHT_X,
+        true,
+    );
+    doc.y += 1.5;
+    doc.two_col_line(
+        &format!("Started: {}", report.started_at),
+        &format!("Finished: {}", finished),
+        8.5,
+        AUDIT_HEADER_RIGHT_X,
         false,
     );
-    if let Some(flat) = flat_label {
-        doc.two_col_line(&format!("Flat: {}", flat), "", 9.0, COL_HEADER_RIGHT, false);
-    }
+    doc.y += 1.0;
     doc.rule();
 
-    doc.text_at(MARGIN_MM, "Date / Time", 9.0, true);
-    doc.text_at(AUDIT_COL_EVENT, "Event", 9.0, true);
-    doc.text_at(AUDIT_COL_ACTOR, "Actor", 9.0, true);
-    doc.advance_line(9.0);
-    doc.rule();
-
-    if entries.is_empty() {
-        doc.line("No audit events recorded.", 9.5);
+    if report.stages.is_empty() {
+        doc.line("No stages recorded.", 9.5);
     }
-    for e in entries {
-        doc.ensure_space(5.0);
-        doc.text_at(
-            MARGIN_MM,
-            &e.created_at.format("%d %b %Y, %I:%M %p").to_string(),
-            8.5,
-            false,
+    for (index, stage) in report.stages.iter().enumerate() {
+        doc.space(1.0);
+        audit_step_header(
+            &mut doc,
+            AUDIT_X_STAGE,
+            &format!("{}. {}", index + 1, stage.name),
+            10.5,
         );
-        doc.text_at(AUDIT_COL_EVENT, &e.event_label, 8.5, false);
-        doc.text_at(
-            AUDIT_COL_ACTOR,
-            &actor_display(e.actor_email.as_deref(), e.acted_as_designation.as_deref()),
-            8.5,
-            false,
-        );
-        doc.advance_line(8.5);
-        if let Some(detail) = &e.detail {
-            doc.ensure_space(4.0);
-            doc.text_at(
-                AUDIT_COL_EVENT,
-                &format!("\u{201c}{}\u{201d}", truncate(detail, 85)),
-                8.0,
-                false,
-            );
-            doc.advance_line(8.0);
+        if !stage.has_activity() {
+            audit_line(&mut doc, AUDIT_X_SUBSTEP, "Not started", AUDIT_LINE_CHARS);
         }
-        doc.space(1.5);
-    }
-    doc.space(6.0);
-    doc.rule();
-    doc.line(
-        "This is an append-only record - no entry shown here can be edited or removed.",
-        8.0,
-    );
-
-    doc.space(10.0);
-    doc.double_rule();
-    doc.centered_line("FIELD CHANGES", 13.0, true);
-    doc.space(2.0);
-    doc.rule();
-
-    doc.text_at(MARGIN_MM, "Date / Time", 9.0, true);
-    doc.text_at(AUDIT_COL_EVENT, "Field", 9.0, true);
-    doc.text_at(AUDIT_COL_ACTOR, "Actor", 9.0, true);
-    doc.advance_line(9.0);
-    doc.rule();
-
-    if field_changes.is_empty() {
-        doc.line("No field changes recorded.", 9.5);
-    }
-    for f in field_changes {
-        doc.ensure_space(5.0);
-        doc.text_at(
-            MARGIN_MM,
-            &f.created_at.format("%d %b %Y, %I:%M %p").to_string(),
-            8.5,
-            false,
-        );
-        doc.text_at(AUDIT_COL_EVENT, &f.field_name, 8.5, false);
-        doc.text_at(
-            AUDIT_COL_ACTOR,
-            &actor_display(f.actor_email.as_deref(), f.acted_as_designation.as_deref()),
-            8.5,
-            false,
-        );
-        doc.advance_line(8.5);
-        doc.ensure_space(4.0);
-        doc.text_at(AUDIT_COL_EVENT, &truncate(&f.value, 85), 8.0, false);
-        doc.advance_line(8.0);
-        doc.space(1.5);
+        let stage_printed = audit_step_body(&mut doc, stage, AUDIT_X_SUBSTEP);
+        for (i, sub) in stage
+            .substeps
+            .iter()
+            .filter(|sub| sub.has_activity())
+            .enumerate()
+        {
+            if i == 0 && stage_printed {
+                doc.dashed_rule(AUDIT_X_SUBSTEP);
+            } else {
+                doc.space(0.5);
+            }
+            audit_step_header(&mut doc, AUDIT_X_SUBSTEP, &sub.name, AUDIT_SUBHEADING_SIZE);
+            audit_step_body(&mut doc, sub, AUDIT_X_FIELD);
+        }
+        doc.rule();
     }
 
     doc.finish()
@@ -1299,19 +1368,94 @@ mod tests {
         );
     }
 
-    #[test]
-    fn actor_display_truncates_to_fit_the_actor_column() {
-        let long = actor_display(
-            Some("a.very.long.resident.email.address@society-management.test"),
-            Some("Wing Representative A"),
-        );
-        assert!(
-            long.chars().count() <= AUDIT_COL_ACTOR_MAX_CHARS,
-            "actor text must never overflow its column: {long}"
-        );
-        assert!(long.ends_with('…'));
+    fn audit_stamp(by: &str, at: &str) -> process::audit_report::AuditStamp {
+        process::audit_report::AuditStamp {
+            by: by.to_string(),
+            at: at.to_string(),
+        }
+    }
 
-        let short = actor_display(Some("a@b.com"), None);
-        assert_eq!(short, "a@b.com");
+    fn audit_step(name: &str) -> process::audit_report::AuditStep {
+        process::audit_report::AuditStep {
+            name: name.to_string(),
+            submitted: Some(audit_stamp("officer@vistas.com", "05 Nov 2026, 10:00 AM")),
+            fields: vec![process::audit_report::AuditField {
+                name: "Verified".to_string(),
+                value: "Yes".to_string(),
+                filled: audit_stamp("officer@vistas.com", "05 Nov 2026, 10:00 AM"),
+                revisions: 2,
+            }],
+            final_review: Some(process::audit_report::AuditReview {
+                approved: false,
+                by: "admin@vistas.com".to_string(),
+                at: "06 Nov 2026, 09:15 AM".to_string(),
+                comment: Some("Scan is blurry".to_string()),
+            }),
+            substeps: Vec::new(),
+        }
+    }
+
+    fn audit_report(
+        stages: Vec<process::audit_report::AuditStep>,
+    ) -> process::audit_report::AuditReport {
+        process::audit_report::AuditReport {
+            process_name: "Passport / Name change NOC".to_string(),
+            inward_reg_no: "INW-2026-000036".to_string(),
+            flat_label: Some("A-101".to_string()),
+            started_at: "04 Nov 2026, 02:30 PM".to_string(),
+            finished_at: Some("08 Nov 2026, 11:30 AM".to_string()),
+            stages,
+        }
+    }
+
+    #[test]
+    fn audit_report_pdf_header_and_stage_details_are_present() {
+        let mut stage = audit_step("Documents verification");
+        stage.substeps.push(audit_step("NOC Format Verified"));
+        let text = extract_all_text(&render_process_audit_pdf(&audit_report(vec![stage])));
+
+        for expected in [
+            "INW-2026-000036",
+            "A-101",
+            "04 Nov 2026, 02:30 PM",
+            "08 Nov 2026, 11:30 AM",
+            "Documents verification",
+            "NOC Format Verified",
+            "Verified: Yes",
+            "officer@vistas.com",
+            "Scan is blurry",
+            "admin@vistas.com",
+            "06 Nov 2026, 09:15 AM",
+            "edited once",
+        ] {
+            assert!(text.contains(expected), "missing {expected:?} in: {text}");
+        }
+    }
+
+    #[test]
+    fn audit_report_pdf_marks_an_unfinished_process_and_handles_no_stages() {
+        let mut report = audit_report(Vec::new());
+        report.finished_at = None;
+        report.flat_label = None;
+        let text = extract_all_text(&render_process_audit_pdf(&report));
+        assert!(text.contains("In progress"), "{text}");
+        assert!(text.contains("No stages recorded"), "{text}");
+    }
+
+    #[test]
+    fn audit_report_pdf_with_many_stages_and_long_values_paginates_without_losing_rows() {
+        let stages: Vec<_> = (0..40)
+            .map(|i| {
+                let mut stage = audit_step(&format!("Stage number {i}"));
+                stage.fields[0].value = "a very long free text answer ".repeat(12);
+                stage
+            })
+            .collect();
+        let text = extract_all_text(&render_process_audit_pdf(&audit_report(stages)));
+        assert!(text.contains("Stage number 0"));
+        assert!(
+            text.contains("Stage number 39"),
+            "last stage must not be dropped"
+        );
     }
 }
