@@ -9,7 +9,8 @@ members = [
     "quality",
     "telemetry",
     "process",
-    "accounting"
+    "accounting",
+    "pdf_doc"
 ]
 resolver = "2"
 

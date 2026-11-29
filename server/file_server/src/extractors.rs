@@ -67,35 +67,35 @@ where
 
         let app_state = AppState::from_ref(state);
 
-        let claims = if let Some(claims) = parts.extensions.get::<Claims>() {
-            claims.clone()
-        } else {
-            let auth_header = parts
-                .headers
-                .get("authorization")
-                .or_else(|| parts.headers.get("Authorization"))
-                .and_then(|h| h.to_str().ok())
-                .and_then(|s| s.strip_prefix("Bearer "));
+        let (user_id, token_session_version) =
+            if let Some(claims) = parts.extensions.get::<Claims>() {
+                (claims.sub.parse::<i32>().unwrap_or(0), claims.sv)
+            } else {
+                let auth_header = parts
+                    .headers
+                    .get("authorization")
+                    .or_else(|| parts.headers.get("Authorization"))
+                    .and_then(|h| h.to_str().ok())
+                    .and_then(|s| s.strip_prefix("Bearer "));
 
-            let token = match auth_header {
-                Some(t) => t,
-                None => return Err(StatusCode::UNAUTHORIZED),
+                let token = match auth_header {
+                    Some(t) => t,
+                    None => return Err(StatusCode::UNAUTHORIZED),
+                };
+
+                // Cryptographically decode and validate the JWT token using AppState secret
+                match decode::<Claims>(
+                    token,
+                    &DecodingKey::from_secret(app_state.jwt_secret.as_bytes()),
+                    &Validation::default(),
+                ) {
+                    Ok(data) => (data.claims.sub.parse::<i32>().unwrap_or(0), data.claims.sv),
+                    Err(_) => return Err(StatusCode::UNAUTHORIZED),
+                }
             };
 
-            // Cryptographically decode and validate the JWT token using AppState secret
-            match decode::<Claims>(
-                token,
-                &DecodingKey::from_secret(app_state.jwt_secret.as_bytes()),
-                &Validation::default(),
-            ) {
-                Ok(data) => data.claims,
-                Err(_) => return Err(StatusCode::UNAUTHORIZED),
-            }
-        };
-        let user_id = claims.sub.parse::<i32>().unwrap_or(0);
-
         let user = match app_state.permissions_manager.get_user_by_id(user_id).await {
-            Ok(Some(u)) if !u.is_orphaned() && u.session_version == claims.sv => u,
+            Ok(Some(u)) if !u.is_orphaned() && u.session_version == token_session_version => u,
             _ => return Err(StatusCode::UNAUTHORIZED),
         };
 

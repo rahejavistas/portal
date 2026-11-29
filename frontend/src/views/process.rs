@@ -2363,6 +2363,7 @@ const PROCESS_HTML_TEMPLATE: &str = r#"
                     return;
                 }
                 const url = window.URL.createObjectURL(await resp.blob());
+                window.setTimeout(() => window.URL.revokeObjectURL(url), 300000);
                 if (reportTab) {
                     reportTab.location.href = url;
                 } else {

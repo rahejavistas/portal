@@ -255,7 +255,7 @@ Fetching by `process_id` is allowed if the caller: owns the process; holds `proc
 ### POST `/api/v1/process/audit-log-pdf`
 Requires `process.reviewer` or `process.view`.
 * **Request:** `{ "process_id": "uuid" }`
-* **Response (200):** a rendered PDF audit report, returned the same way as other generated PDFs in this app — see the accounting PDF endpoints for the response shape convention. The header carries the flat, application number, and started/finished times; the body goes stage by stage and substep by substep with each filled field (latest value, who saved it, when, how many times it was edited), the submission, and every approval/return with reviewer email, comment and time. All times are IST.
+* **Response (200):** a rendered PDF audit report, returned the same way as other generated PDFs in this app — see the accounting PDF endpoints for the response shape convention. The header carries the flat, application number, and started/finished times; the body goes stage by stage and substep by substep with each filled field (latest value, who saved it, when, how many times it was edited), the submission, and the final approval or denial with reviewer email, comment and time. All times are IST.
 * **403/404** under the same ownership rules as `/api/v1/process/state`.
 
 ---
