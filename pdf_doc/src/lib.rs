@@ -138,15 +138,18 @@ impl SimpleDoc {
         let mut current = String::new();
         let mut current_len = 0;
         for word in text.split(' ') {
-            let mut chars: Vec<char> = word.chars().collect();
-            while chars.len() > max_chars {
+            let chars: Vec<char> = word.chars().collect();
+            let mut rest = chars.as_slice();
+            while rest.len() > max_chars {
                 if current_len > 0 {
                     rows.push(std::mem::take(&mut current));
                     current_len = 0;
                 }
-                rows.push(chars.drain(..max_chars).collect());
+                let (head, tail) = rest.split_at(max_chars);
+                rows.push(head.iter().collect());
+                rest = tail;
             }
-            let word_len = chars.len();
+            let word_len = rest.len();
             if current_len > 0 && current_len + 1 + word_len > max_chars {
                 rows.push(std::mem::take(&mut current));
                 current_len = 0;
@@ -155,7 +158,7 @@ impl SimpleDoc {
                 current.push(' ');
                 current_len += 1;
             }
-            current.extend(chars);
+            current.extend(rest);
             current_len += word_len;
         }
         if current_len > 0 {
@@ -453,5 +456,13 @@ mod tests {
     #[test]
     fn wrap_words_never_panics_on_a_zero_width() {
         assert_eq!(SimpleDoc::wrap_words("ab", 0), vec!["a", "b"]);
+    }
+
+    #[test]
+    fn wrap_words_handles_a_huge_unbroken_token_quickly() {
+        let started = std::time::Instant::now();
+        let rows = SimpleDoc::wrap_words(&"x".repeat(2_000_000), 100);
+        assert_eq!(rows.len(), 20_000);
+        assert!(started.elapsed().as_secs() < 2);
     }
 }
