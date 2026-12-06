@@ -892,27 +892,31 @@ impl PermissionsManager {
         Ok(())
     }
 
-    /// Replaces any previous unfinished challenge for `user_id`.
+    /// Replaces any previous unfinished challenge for `user_id`. Returns `false`, writing
+    /// nothing, when the user's session version is no longer `session_version`.
     pub async fn create_mfa_challenge(
         &self,
         user_id: i32,
+        session_version: i32,
         otp_code: &str,
         pending_token: &str,
         expires_in_seconds: i64,
-    ) -> Result<(), sqlx::Error> {
-        sqlx::query(
+    ) -> Result<bool, sqlx::Error> {
+        let result = sqlx::query(
             "UPDATE user_credentials SET mfa_otp_code = $1, mfa_pending_token = $2, \
              mfa_otp_expires_at = NOW() + INTERVAL '1 second' * $3, mfa_otp_attempts = 0, \
              mfa_otp_resends = 0 \
-             WHERE user_id = $4",
+             WHERE user_id = $4 \
+               AND EXISTS (SELECT 1 FROM users WHERE user_id = $4 AND session_version = $5)",
         )
         .bind(otp_code)
         .bind(pending_token)
         .bind(expires_in_seconds)
         .bind(user_id)
+        .bind(session_version)
         .execute(&self.pool)
         .await?;
-        Ok(())
+        Ok(result.rows_affected() == 1)
     }
 
     /// Capped at 3 resends (`Ok(false)` past that) so a leaked `pending_token` can't

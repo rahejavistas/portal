@@ -69,6 +69,22 @@ async fn requires_mfa(state: &AppState, user: &authentication::User) -> Result<b
         .await
 }
 
+fn invalid_credentials_response() -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(LoginResponse {
+            status: "error".to_string(),
+            user: None,
+            token: None,
+            message: Some("Invalid email or password".to_string()),
+            mfa_required: false,
+            pending_token: None,
+            accounting_enabled: false,
+        }),
+    )
+        .into_response()
+}
+
 pub async fn login(
     State(state): State<AppState>,
     Json(payload): Json<LoginPayload>,
@@ -105,32 +121,37 @@ pub async fn login(
             if needs_mfa {
                 let code = generate_otp_code();
                 let pending_token = generate_pending_token();
-                if let Err(e) = state
+                match state
                     .permissions_manager
                     .create_mfa_challenge(
                         user.user_id,
+                        user.session_version,
                         &code,
                         &pending_token,
                         MFA_OTP_EXPIRY_SECONDS,
                     )
                     .await
                 {
-                    return (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        Json(LoginResponse {
-                            status: "error".to_string(),
-                            user: None,
-                            token: None,
-                            message: Some({
-                                eprintln!("Auth handler DB error: {}", e);
-                                "An internal error occurred. Please try again.".to_string()
+                    Ok(true) => {}
+                    Ok(false) => return invalid_credentials_response(),
+                    Err(e) => {
+                        return (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(LoginResponse {
+                                status: "error".to_string(),
+                                user: None,
+                                token: None,
+                                message: Some({
+                                    eprintln!("Auth handler DB error: {}", e);
+                                    "An internal error occurred. Please try again.".to_string()
+                                }),
+                                mfa_required: false,
+                                pending_token: None,
+                                accounting_enabled: false,
                             }),
-                            mfa_required: false,
-                            pending_token: None,
-                            accounting_enabled: false,
-                        }),
-                    )
-                        .into_response();
+                        )
+                            .into_response()
+                    }
                 }
                 send_mfa_otp_email(&user.email, &code).await;
                 return (
@@ -184,19 +205,7 @@ pub async fn login(
         }
         // Same status/message for both, so locked-vs-wrong-password isn't distinguishable.
         Ok(authentication::AuthResult::InvalidCredentials)
-        | Ok(authentication::AuthResult::AccountLocked) => (
-            StatusCode::UNAUTHORIZED,
-            Json(LoginResponse {
-                status: "error".to_string(),
-                user: None,
-                token: None,
-                message: Some("Invalid email or password".to_string()),
-                mfa_required: false,
-                pending_token: None,
-                accounting_enabled: false,
-            }),
-        )
-            .into_response(),
+        | Ok(authentication::AuthResult::AccountLocked) => invalid_credentials_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(LoginResponse {
