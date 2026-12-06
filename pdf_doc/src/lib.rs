@@ -131,28 +131,34 @@ impl SimpleDoc {
         Self::wrap_words(text, max_chars)
     }
 
-    /// Greedy word wrap at `max_chars`; a single word longer than that gets its own row.
+    /// Greedy word wrap at `max_chars`; a word longer than that is split across rows.
     pub fn wrap_words(text: &str, max_chars: usize) -> Vec<String> {
+        let max_chars = max_chars.max(1);
         let mut rows = Vec::new();
         let mut current = String::new();
+        let mut current_len = 0;
         for word in text.split(' ') {
-            let word_chars = word.chars().count();
-            let candidate_len = if current.is_empty() {
-                word_chars
-            } else {
-                current.chars().count() + 1 + word_chars
-            };
-            if candidate_len > max_chars && !current.is_empty() {
-                rows.push(std::mem::take(&mut current));
-                current = word.to_string();
-            } else {
-                if !current.is_empty() {
-                    current.push(' ');
+            let mut chars: Vec<char> = word.chars().collect();
+            while chars.len() > max_chars {
+                if current_len > 0 {
+                    rows.push(std::mem::take(&mut current));
+                    current_len = 0;
                 }
-                current.push_str(word);
+                rows.push(chars.drain(..max_chars).collect());
             }
+            let word_len = chars.len();
+            if current_len > 0 && current_len + 1 + word_len > max_chars {
+                rows.push(std::mem::take(&mut current));
+                current_len = 0;
+            }
+            if current_len > 0 {
+                current.push(' ');
+                current_len += 1;
+            }
+            current.extend(chars);
+            current_len += word_len;
         }
-        if !current.is_empty() {
+        if current_len > 0 {
             rows.push(current);
         }
         rows
@@ -427,5 +433,25 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn wrap_words_splits_a_word_longer_than_a_row_without_losing_characters() {
+        let word = "a".repeat(250);
+        let rows = SimpleDoc::wrap_words(&format!("short {word} tail"), 100);
+        assert!(rows.iter().all(|r| r.chars().count() <= 100), "{rows:?}");
+        assert_eq!(rows.join("").replace(' ', ""), format!("short{word}tail"));
+    }
+
+    #[test]
+    fn wrap_words_splits_multibyte_words_on_character_boundaries() {
+        let rows = SimpleDoc::wrap_words(&"नाम".repeat(40), 10);
+        assert!(rows.iter().all(|r| r.chars().count() <= 10), "{rows:?}");
+        assert_eq!(rows.concat(), "नाम".repeat(40));
+    }
+
+    #[test]
+    fn wrap_words_never_panics_on_a_zero_width() {
+        assert_eq!(SimpleDoc::wrap_words("ab", 0), vec!["a", "b"]);
     }
 }

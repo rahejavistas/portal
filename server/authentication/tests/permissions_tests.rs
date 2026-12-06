@@ -740,3 +740,54 @@ async fn test_revoke_flat_ignores_non_owner() {
         vec!["own@vistas.com"]
     );
 }
+
+#[tokio::test]
+async fn test_mfa_challenge_is_refused_once_the_session_version_has_moved_on() {
+    let env = setup_db_test_env().await;
+    let pm = PermissionsManager::new(env.db_pool.clone());
+    let user = pm
+        .create_user_with_credentials(
+            "mfa_guard@vistas.com",
+            Some("password123"),
+            "E",
+            "505",
+            None,
+        )
+        .await
+        .unwrap();
+
+    assert!(pm
+        .create_mfa_challenge(
+            user.user_id,
+            user.session_version,
+            "111111",
+            "pending-a",
+            300
+        )
+        .await
+        .unwrap());
+
+    sqlx::query("UPDATE users SET session_version = session_version + 1 WHERE user_id = $1")
+        .bind(user.user_id)
+        .execute(&env.db_pool)
+        .await
+        .unwrap();
+
+    assert!(!pm
+        .create_mfa_challenge(
+            user.user_id,
+            user.session_version,
+            "222222",
+            "pending-b",
+            300
+        )
+        .await
+        .unwrap());
+    let stored: String =
+        sqlx::query_scalar("SELECT mfa_pending_token FROM user_credentials WHERE user_id = $1")
+            .bind(user.user_id)
+            .fetch_one(&env.db_pool)
+            .await
+            .unwrap();
+    assert_eq!(stored, "pending-a");
+}

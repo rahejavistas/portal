@@ -1123,9 +1123,13 @@ async fn load_audit_report(
         ));
     }
 
-    let mut conn = state.pg_pool.acquire().await.internal_err()?;
+    let mut tx = state.pg_pool.begin().await.internal_err()?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await
+        .internal_err()?;
     let (info, template) = load_authorized_process(
-        &mut conn,
+        &mut tx,
         user,
         process_id,
         true,
@@ -1134,24 +1138,24 @@ async fn load_audit_report(
     .await?;
 
     let flat_label = if let Some(oid) = info.ownership_id {
-        get_flat_info_for_ownership(&mut conn, oid)
+        get_flat_info_for_ownership(&mut tx, oid)
             .await
             .internal_err()?
             .map(|f| f.label)
     } else {
         None
     };
-    let audit_log = process::audit::get_audit_log(&mut conn, process_id)
+    let audit_log = process::audit::get_audit_log(&mut tx, process_id)
         .await
         .internal_err()?;
-    let field_history = process::db::get_field_history(&mut conn, process_id)
+    let field_history = process::db::get_field_history(&mut tx, process_id)
         .await
         .internal_err()?;
-    let reviews = process::db::get_process_reviews(&mut conn, process_id)
+    let reviews = process::db::get_process_reviews(&mut tx, process_id)
         .await
         .internal_err()?;
 
-    let is_completed = process::db::is_process_completed(&mut conn, process_id, template.step_id)
+    let is_completed = process::db::is_process_completed(&mut tx, process_id, template.step_id)
         .await
         .internal_err()?;
 
@@ -1160,13 +1164,13 @@ async fn load_audit_report(
         "SELECT document_id, title FROM documents WHERE document_id = ANY($1)",
     )
     .bind(&document_ids)
-    .fetch_all(&mut *conn)
+    .fetch_all(&mut *tx)
     .await
     .internal_err()?
     .into_iter()
     .collect();
     let (owner_emails, tenant_emails) =
-        process::db::get_flat_role_emails(&mut conn, info.ownership_id, info.user_id)
+        process::db::get_flat_role_emails(&mut tx, info.ownership_id, info.user_id)
             .await
             .internal_err()?;
     let mut designation_codes: Vec<String> = audit_log
@@ -1189,7 +1193,7 @@ async fn load_audit_report(
         "SELECT code, label FROM designations WHERE code = ANY($1)",
     )
     .bind(&designation_codes)
-    .fetch_all(&mut *conn)
+    .fetch_all(&mut *tx)
     .await
     .internal_err()?
     .into_iter()
